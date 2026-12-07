@@ -20,13 +20,26 @@ set -e
 # Modify hostname
 #sed -i 's/OpenWrt/P3TERX-Router/g' package/base-files/files/bin/config_generate
 
-# Drop the source feed's mosdns and v2ray-geodata definitions, then use the
-# maintained package copies. This runs before make defconfig.
-find ./ | grep Makefile | grep v2ray-geodata | xargs -r rm -f
-find ./ | grep Makefile | grep mosdns | xargs -r rm -f
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 
-git clone https://github.com/sbwml/luci-app-mosdns -b v5 package/mosdns
-git clone https://github.com/sbwml/v2ray-geodata package/v2ray-geodata
+# Pin sing-box to 1.13.21 (1.13.x config compatibility + Go 1.27 tailscale fix)
+# while keeping passwall_packages tracking main for all other proxy cores.
+SINGBOX_MAKEFILE="$SCRIPT_DIR/patches/sing-box/Makefile"
+test -f "$SINGBOX_MAKEFILE"
+cp "$SINGBOX_MAKEFILE" feeds/passwall_packages/sing-box/Makefile
+grep -q '^PKG_VERSION:=1\.13\.21$' feeds/passwall_packages/sing-box/Makefile
+
+# Drop the upstream feed's mosdns definition and use sbwml's maintained v5 copy.
+# Keep feeds/passwall_packages/v2ray-geodata (full Loyalsoldier geoip+geosite)
+# so mosdns, passwall, and honk share complete geodata instead of CN-only data.
+rm -rf feeds/packages/net/mosdns package/feeds/packages/mosdns
+rm -rf feeds/packages/net/v2ray-geodata package/feeds/packages/v2ray-geodata
+if [ -d package/mosdns/.git ]; then
+  git -C package/mosdns pull --ff-only
+else
+  rm -rf package/mosdns
+  git clone https://github.com/sbwml/luci-app-mosdns -b v5 package/mosdns
+fi
 
 # fwknop (SPA port-knocking) and squeezelite (network audio player) are unused
 # on this router, but their optional-feature Kconfig menus contain dependency
@@ -40,6 +53,7 @@ rm -rf package/feeds/packages/fwknop
 rm -rf package/feeds/packages/squeezelite
 rm -rf package/feeds/luci/luci-app-fwknopd
 ./scripts/feeds update -i >/dev/null 2>&1
+rm -rf tmp
 
 test ! -e feeds/packages/net/fwknop
 test ! -e feeds/packages/sound/squeezelite
@@ -47,6 +61,44 @@ test ! -e feeds/luci/applications/luci-app-fwknopd
 test ! -e package/feeds/packages/fwknop
 test ! -e package/feeds/packages/squeezelite
 test ! -e package/feeds/luci/luci-app-fwknopd
+
+# Harden autosamba/20-smb idempotently:
+# - fix config_foreach section type (samba4 -> samba)
+# - serialize add/remove hotplug events with flock and load UCI after wait_for_init
+python3 - <<'PY'
+from pathlib import Path
+import sys
+
+p = Path("package/emortal/autosamba/files/20-smb")
+src = p.read_text(encoding="utf-8")
+if "autosamba.lock" in src:
+    sys.exit(0)
+
+old_top = "config_load samba4\nconfig_foreach chk_en samba4\n\n"
+old_add = "\twait_for_init\n\n\tcat /proc/mounts"
+old_rem = "\tremove)\n\t\ti=0\n"
+
+for needle, name in [(old_top, "old_top"), (old_add, "old_add"), (old_rem, "old_rem")]:
+    if needle not in src:
+        raise SystemExit(f"Expected block not found in 20-smb: {name}")
+
+new_add = (
+    "\twait_for_init\n\n"
+    "\tcommand -v flock >/dev/null 2>&1 && { mkdir -p /var/lock; exec 9>/var/lock/autosamba.lock; flock 9; }\n"
+    "\tconfig_load samba4\n"
+    "\tconfig_foreach chk_en samba\n\n"
+    "\tcat /proc/mounts"
+)
+new_rem = (
+    "\tremove)\n"
+    "\t\tcommand -v flock >/dev/null 2>&1 && { mkdir -p /var/lock; exec 9>/var/lock/autosamba.lock; flock 9; }\n"
+    "\t\ti=0\n"
+)
+
+out = src.replace(old_top, "", 1).replace(old_add, new_add, 1).replace(old_rem, new_rem, 1)
+p.write_text(out, encoding="utf-8")
+PY
+sh -n package/emortal/autosamba/files/20-smb
 
 # Passwall luci-app: use official Openwrt-Passwall feed (passwall_luci, newer than
 # immortalwrt bundled). Do NOT delete it — let it install normally so defconfig

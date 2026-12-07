@@ -73,16 +73,6 @@ jobs:
           restore-keys: |
             openwrt-ccache-${{ runner.os }}-${{ runner.arch }}-
 
-      - name: Cache Go build
-        uses: actions/cache@v5
-        with:
-          path: |
-            ~/.cache/go-build
-            ~/go/pkg/mod
-          key: go-build-${{ runner.os }}-${{ runner.arch }}-${{ github.run_id }}
-          restore-keys: |
-            go-build-${{ runner.os }}-${{ runner.arch }}-
-
       # Do NOT cache dl/go-mod-cache: a make abort mid-download leaves partial
       # module trees there, and restoring that corrupted cache breaks later Go
       # packages (geoview / sing-box "no required module provides package").
