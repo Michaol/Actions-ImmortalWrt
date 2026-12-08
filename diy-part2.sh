@@ -100,6 +100,44 @@ p.write_text(out, encoding="utf-8")
 PY
 sh -n package/emortal/autosamba/files/20-smb
 
+# Fix automount/15-automount inverted skip condition so /boot (LABEL=kernel),
+# /rom (squashfs), /overlay (f2fs/ext4), already-mounted partitions, and
+# unformatted/BIOS-boot partitions (sda128) are never mounted under /mnt/*.
+python3 - <<'PY'
+from pathlib import Path
+
+p = Path("package/emortal/automount/files/15-automount")
+fixed = """#!/bin/sh
+
+# Copyright (C) 2015 OpenWrt.org
+
+blkdev=`dirname $DEVPATH`
+basename=`basename $blkdev`
+device=`basename $DEVPATH`
+
+if [ "$basename" != "block" ] && [ -z "${device##sd*}" ]; then
+\tcase "$ACTION" in
+\t\tadd)
+\t\t\tgrep -q "^/dev/$device " /proc/mounts && exit 0
+\t\t\tbinfo=`block info /dev/$device 2>/dev/null`
+\t\t\t[ -z "$binfo" ] && exit 0
+\t\t\techo "$binfo" | grep -qE '(LABEL="kernel"|TYPE="squashfs"|TYPE="f2fs"|TYPE="ext4"|MOUNT="/boot"|MOUNT="/rom"|MOUNT="/overlay")' && exit 0
+\t\t\tmkdir -p /mnt/$device
+\t\t\tchmod 777 /mnt/$device
+\t\t\tmount -o rw,noatime,discard /dev/$device /mnt/$device 2>/dev/null || mount -o rw,noatime /dev/$device /mnt/$device
+\t\t\t;;
+\t\tremove)
+\t\t\tmountpoint=`mount | grep "^/dev/$device " | sed 's/.* on \\(.*\\) type.*/\\1/'`
+\t\t\t[ -n "$mountpoint" ] && umount -l "$mountpoint"
+\t\t\t;;
+\tesac
+fi
+"""
+p.write_text(fixed, encoding="utf-8")
+PY
+chmod +x package/emortal/automount/files/15-automount
+sh -n package/emortal/automount/files/15-automount
+
 # Passwall luci-app: use official Openwrt-Passwall feed (passwall_luci, newer than
 # immortalwrt bundled). Do NOT delete it — let it install normally so defconfig
 # can expand INCLUDE_* options. INCLUDE_ShadowsocksR_Libev_Client is set to
